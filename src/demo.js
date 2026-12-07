@@ -167,13 +167,15 @@ function dataset() {
     invoices.push({ o, date: iso(d), due: iso(due), total, residual: paid ? 0 : r() < 0.15 ? Math.round(total * 0.4 * 100) / 100 : total });
   }
   const seq = {};
-  const receivables = [];
-  for (const v of invoices) {
+  const receivables = [], soInvoices = {};
+  for (const [n, v] of invoices.entries()) {
     const y = v.date.slice(0, 4); seq[y] = (seq[y] || 0) + 1;
+    v.id = 70000 + n; v.name = `INV/${y}/${String(seq[y]).padStart(5, '0')}`;
+    (soInvoices[v.o.id] ||= []).push({ id: v.id, name: v.name, state: 'posted', type: 'invoice', paid: !v.residual, date: v.date, due: v.due, total: v.total, residual: v.residual });
     if (!v.residual) continue;
     const ps = [...new Set(lines.filter((l) => l.orderId === v.o.id).map((l) => l.product))];
-    receivables.push({ id: 70000 + receivables.length, name: `INV/${y}/${String(seq[y]).padStart(5, '0')}`, type: 'invoice', partnerId: v.o.partnerId, partner: v.o.partner,
-      date: v.date, due: v.due, ref: `${initials(v.o.partner)}-PO-${String(300 + (v.o.id % 700)).padStart(5, '0')}`, origin: v.o.name,
+    receivables.push({ id: v.id, name: v.name, type: 'invoice', partnerId: v.o.partnerId, partner: v.o.partner,
+      date: v.date, due: v.due, ref: `${initials(v.o.partner)}-PO-${String(300 + (v.o.id % 700)).padStart(5, '0')}`, origin: v.o.name, so: v.o.name,
       product: ps[0] + (ps.length > 1 ? ` + ${ps.length - 1} more` : ''), products: ps, total: v.total, residual: v.residual,
       userId: v.o.userId, user: v.o.user, teamId: v.o.teamId, companyId: v.o.companyId });
   }
@@ -184,7 +186,13 @@ function dataset() {
       total: -Math.round(x.total * 0.1), residual: -Math.round(x.total * 0.1), product: 'Credit: returned item' });
   }
 
-  return { source: 'demo', currency: { name: 'AED', symbol: 'AED' }, companies, teams, receivables, partners, receivablesError: null,
+  // two orders with a draft invoice not posted yet
+  for (const [i, o] of orders.filter((x) => x.state === 'sale' && x.invoiceStatus === 'to invoice').slice(0, 2).entries()) {
+    (soInvoices[o.id] ||= []).push({ id: 78000 + i, name: 'Draft', state: 'draft', type: 'invoice', paid: false, date: null, due: null, total: Math.round((o.toInvoice || o.amount) * 1.05), residual: 0 });
+  }
+  for (const o of orders) o.invoiceIds = (soInvoices[o.id] || []).map((v) => v.id);
+
+  return { source: 'demo', currency: { name: 'AED', symbol: 'AED' }, companies, teams, receivables, partners, receivablesError: null, soInvoices,
     users: users.map(({ id, name }) => ({ id, name })), stages, orders, lines, leads, activities, hasMargin: true,
     invoiceLines, hasInvoiceAmounts: true, hasOpportunityLink: true,
     licenses: licenses.build(lines, new Map(orders.map((o) => [o.id, o]))) };

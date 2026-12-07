@@ -283,27 +283,44 @@ function invoiceDetails(ds, f) {
   const linesBy = new Map();
   for (const l of ds.invoiceLines || []) { if (!linesBy.has(l.orderId)) linesBy.set(l.orderId, []); linesBy.get(l.orderId).push(l); }
   const from = toInvoiceFrom(today);
-  const marked = ds.orders.filter(sliceOf(f)).filter((o) => o.state === 'sale' && o.invoiceStatus === 'to invoice');
-  const nothingLeft = marked.filter((o) => !billable(o)).map((o) => ({ id: o.id, name: o.name, partner: o.partner }));
-  const all = marked.filter(billable).map((o) => {
+  // every confirmed order from the cut-off that isn't settled yet: something left to bill, an invoice not paid, or a draft invoice not sent.
+  // Older orders only when Odoo still marks them "to invoice" (their unpaid invoices are on the Invoices & receivables screen).
+  const all = [], nothingLeft = [];
+  for (const o of ds.orders.filter(sliceOf(f))) {
+    if (o.state !== 'sale') continue;
+    const older = salesDate(o) < from;
+    const invs = (ds.soInvoices || {})[o.id] || [];
+    const posted = invs.filter((v) => v.state === 'posted' && v.type === 'invoice'), drafts = invs.filter((v) => v.state === 'draft');
+    const unpaid = posted.filter((v) => v.residual > 0.005), overdue = unpaid.filter((v) => v.due && v.due < today);
+    const toBill = o.invoiceStatus === 'to invoice' && billable(o) ? o.toInvoice ?? o.amount : 0;
+    if (o.invoiceStatus === 'to invoice' && !toBill && !unpaid.length && !drafts.length) { if (!older) nothingLeft.push({ id: o.id, name: o.name, partner: o.partner }); continue; }
+    if (older ? !toBill : !(toBill || unpaid.length || drafts.length)) continue;
+    const invoicing = toBill ? (posted.length ? 'partial' : drafts.length ? 'draft' : 'not') : drafts.length && !posted.length ? 'draft' : 'full';
+    const payment = overdue.length ? 'overdue' : unpaid.length ? 'unpaid' : posted.length ? 'paid' : 'none';
     const ls = linesBy.get(o.id) || [];
-    return { id: o.id, name: o.name, date: salesDate(o), older: salesDate(o) < from, age: daysBetween(salesDate(o), today), partner: o.partner, user: o.user, team: teams[o.teamId] || '',
-      amount: o.amount, invoiced: ds.hasInvoiceAmounts ? sum(ls, (l) => l.invoicedAmount || 0) : null, toInvoice: o.toInvoice ?? o.amount,
-      lines: ls.filter((l) => !ds.hasInvoiceAmounts || l.toInvoice || l.toInvoiceQty) };
-  }).sort((a, b) => b.age - a.age);
+    all.push({ id: o.id, name: o.name, date: salesDate(o), older, age: daysBetween(salesDate(o), today), partner: o.partner, user: o.user, team: teams[o.teamId] || '',
+      amount: o.amount, toInvoice: toBill, unpaid: sum(unpaid, (v) => v.residual), overdueAmount: sum(overdue, (v) => v.residual),
+      overdueDays: overdue.length ? Math.max(...overdue.map((v) => daysBetween(v.due, today))) : 0, invoicing, payment,
+      invoices: invs.map((v) => ({ ...v, overdue: v.state === 'posted' && v.residual > 0.005 && v.due && v.due < today ? daysBetween(v.due, today) : 0 })),
+      lines: ls.filter((l) => !ds.hasInvoiceAmounts || l.toInvoice || l.toInvoiceQty) });
+  }
+  all.sort((a, b) => b.overdueDays - a.overdueDays || b.age - a.age);
   const rows = all.filter((r) => !r.older), old = all.filter((r) => r.older);   // totals and breakdowns: from the cut-off date only
   const group = (key) => {
     const g = new Map();
-    for (const r of rows) { const k = key(r); const x = g.get(k) || { name: k, value: 0, orders: 0 }; x.value += r.toInvoice; x.orders++; g.set(k, x); }
+    for (const r of rows.filter((x) => x.toInvoice)) { const k = key(r); const x = g.get(k) || { name: k, value: 0, orders: 0 }; x.value += r.toInvoice; x.orders++; g.set(k, x); }
     return [...g.values()].sort((a, b) => b.value - a.value);
   };
-  const ages = [['0–30 days', 0, 30], ['31–60 days', 31, 60], ['61–90 days', 61, 90], ['Over 90 days', 91, Infinity]]
-    .map(([name, a, b]) => { const rs = rows.filter((r) => r.age >= a && r.age <= b); return { name, value: sum(rs, (r) => r.toInvoice), orders: rs.length }; });
+  const n = (fn) => rows.filter(fn).length;
   return {
-    hasAmounts: !!ds.hasInvoiceAmounts, today, from, salesDate: SALES_DATE, nothingLeft, older: { count: old.length, toInvoice: sum(old, (r) => r.toInvoice) },
-    total: { toInvoice: sum(rows, (r) => r.toInvoice), orders: rows.length, oldest: rows.length ? rows[0].age : null,
-      over60: sum(rows.filter((r) => r.age > 60), (r) => r.toInvoice), over60Count: rows.filter((r) => r.age > 60).length },
-    ages, bySalesperson: group((r) => r.user), byCustomer: group((r) => r.partner), orders: all,
+    hasAmounts: !!ds.hasInvoiceAmounts, hasInvoices: !!ds.soInvoices, today, from, salesDate: SALES_DATE, nothingLeft,
+    older: { count: old.length, toInvoice: sum(old, (r) => r.toInvoice) },
+    total: { toInvoice: sum(rows, (r) => r.toInvoice), toInvoiceOrders: n((r) => r.toInvoice > 0), orders: rows.length,
+      unpaid: sum(rows, (r) => r.unpaid), unpaidOrders: n((r) => r.unpaid > 0), overdue: sum(rows, (r) => r.overdueAmount), overdueOrders: n((r) => r.payment === 'overdue'),
+      drafts: n((r) => r.invoices.some((v) => v.state === 'draft')) },
+    statuses: { not: n((r) => r.invoicing === 'not'), partial: n((r) => r.invoicing === 'partial'), draft: n((r) => r.invoices.some((v) => v.state === 'draft')),
+      unpaid: n((r) => r.invoicing === 'full' && r.payment === 'unpaid'), overdue: n((r) => r.payment === 'overdue') },
+    bySalesperson: group((r) => r.user), byCustomer: group((r) => r.partner), orders: all,
   };
 }
 
@@ -388,7 +405,7 @@ function statement(ds, partnerIds, f) {
   const p = recs.find((x) => x.street || x.city) || recs[0] || { name: rows[0]?.partner || '' };
   const company = SOA.company || ds.companies.find((c) => c.id === rows[0]?.companyId)?.name || ds.companies[0]?.name || '';
   return { available: true, date: f.today, customer: { id: partnerIds.join('_'), ...p }, soa: { ...SOA, company },
-    lines: rows.map((r) => ({ id: r.id, name: r.name, type: r.type, date: r.date, ref: r.ref, product: r.product, products: r.products || [], amount: r.residual, total: r.total, due: r.due, overdue: r.overdue })),
+    lines: rows.map((r) => ({ id: r.id, name: r.name, type: r.type, date: r.date, so: r.so || '', ref: r.ref, product: r.product, products: r.products || [], amount: r.residual, total: r.total, due: r.due, overdue: r.overdue })),
     total: sum(rows, (r) => r.residual), overdue: sum(rows.filter((r) => r.overdue > 0), (r) => r.residual) };
 }
 

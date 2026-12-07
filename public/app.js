@@ -661,52 +661,66 @@ const qty = (v) => (v == null ? '–' : Number(v).toLocaleString('en-US', { maxi
 const soLinks = (orders) => (orders.length ? orders.map((o) => `<span class="nowrap">${odooLink('sale.order', o.id, o.name)} <small>${dmy(o.date)} · ${money(o.amount)}${o.state === 'quote' ? ' · quotation' : ''}</small></span>`).join('<br>') : '<span class="muted">–</span>');
 
 // ---------- to invoice (opened from the "To invoice" tile) ----------
+const INVOICING = { not: ['critical', 'Not invoiced'], partial: ['warning', 'Partly invoiced'], draft: ['neutral', 'Draft invoice'], full: ['good', 'Invoiced'] };
 function renderInvoice() {
-  const d = DETAIL, t = d.total;
+  const d = DETAIL, t = d.total, st = d.statuses;
   charts.length = 0; lastView = 'invoice'; setSrc(d.fetchedAt);
-  const ageChip = (a) => status(a > 90 ? 'critical' : a > 60 ? 'serious' : a > 30 ? 'warning' : 'neutral', `${int(a)} day${a === 1 ? '' : 's'}`);
+  const created = d.salesDate === 'confirmed' ? 'confirmed' : 'created';
+  const pay = (r) => (r.payment === 'overdue' ? status(r.overdueDays > 60 ? 'critical' : 'serious', `Overdue ${int(r.overdueDays)} day${r.overdueDays === 1 ? '' : 's'}`)
+    : r.payment === 'unpaid' ? status('warning', 'Not due yet') : r.payment === 'paid' ? status('good', 'Paid') : '<span class="muted">–</span>');
+  const invState = (v) => (v.state === 'draft' ? status('neutral', 'Draft') : v.paid ? status('good', 'Paid') : v.overdue ? status('serious', `Overdue ${int(v.overdue)}d`) : v.residual < v.total - 0.005 ? status('warning', 'Part paid') : status('warning', 'Not due yet'));
+  const chip = (f, label, c, on = false) => `<button class="btn sm ${on ? 'on' : ''}" data-f="${f}" aria-pressed="${on}">${label} <small>${int(c)}</small></button>`;
+  const statusRows = [['Not invoiced', st.not], ['Partly invoiced', st.partial], ['Draft invoice (not posted)', st.draft], ['Invoiced, not due yet', st.unpaid], ['Invoice overdue', st.overdue]].filter(([, c]) => c);
   $('#main').innerHTML = `${backBar()}
     <section class="section" style="margin-top:16px" aria-labelledby="h-inv">
-      <div class="section-head"><h2 id="h-inv">To invoice</h2><span class="sub">Confirmed sales orders Odoo marks "To invoice", ordered since ${dmy(d.from)} · ${esc(d.currency.name)}, excl. tax</span></div>
+      <div class="section-head"><h2 id="h-inv">To invoice</h2><span class="sub">Confirmed sales orders ${created} since ${dmy(d.from)} that aren't settled yet: something left to invoice, an invoice not paid, or a draft invoice · quotations are never included</span></div>
       ${d.nothingLeft.length ? `<div class="banner">${int(d.nothingLeft.length)} order${d.nothingLeft.length === 1 ? '' : 's'} show "To invoice" in Odoo but have nothing left to bill (only a down payment still to be deducted), so they're left out: ${d.nothingLeft.slice(0, 12).map((o) => odooLink('sale.order', o.id, o.name)).join(', ')}${d.nothingLeft.length > 12 ? ' …' : ''}</div>` : ''}
-      ${d.older.count ? `<div class="banner">${int(d.older.count)} order${d.older.count === 1 ? '' : 's'} from before ${dmy(d.from)} (${moneyFull(d.older.toInvoice)}) still show as "To invoice" in Odoo. They're left out of the totals; pick <b>Before ${dmy(d.from)}</b> below to check them.</div>` : ''}
+      ${!d.hasInvoices ? '<div class="banner">Odoo didn\'t allow reading invoices, so only what is left to invoice is shown. Give the dashboard\'s Odoo user Invoicing read access to see invoiced, paid and overdue.</div>' : ''}
       <div class="tiles detail">
-        ${tile('Still to invoice', `<span title="${moneyFull(t.toInvoice)}">${money(t.toInvoice)}</span>`, `<span>${d.hasAmounts ? 'untaxed amount left on the lines' : 'order totals'}</span>`)}
-        ${tile('Orders', int(t.orders), '<span>waiting for an invoice</span>')}
-        ${tile('Over 60 days old', money(t.over60), t.over60Count ? status('serious', `${int(t.over60Count)} order${t.over60Count === 1 ? '' : 's'}`) : status('good', 'None'))}
-        ${tile('Oldest order', t.oldest == null ? '–' : `${int(t.oldest)}<small>days</small>`, `<span>since the order was ${d.salesDate === 'confirmed' ? 'confirmed' : 'created'}</span>`)}
+        ${tile('Still to invoice', `<span title="${moneyFull(t.toInvoice)}">${money(t.toInvoice)}</span>`, `<span>${int(t.toInvoiceOrders)} orders · excl. VAT</span>`)}
+        ${tile('Invoiced, not paid', money(t.unpaid), `<span>${int(t.unpaidOrders)} orders · incl. VAT</span>`)}
+        ${tile('Overdue', money(t.overdue), t.overdueOrders ? status('critical', `${int(t.overdueOrders)} order${t.overdueOrders === 1 ? '' : 's'}`) : status('good', 'None'))}
+        ${tile('Draft invoices', int(t.drafts), t.drafts ? status('warning', 'not posted / sent yet') : status('good', 'None'))}
       </div>
       <div class="grid g3" style="margin-top:14px">
-        <div class="card"><div class="card-head"><div><h3>By age</h3><p>Days since the order was ${d.salesDate === 'confirmed' ? 'confirmed' : 'created'}</p></div></div><div class="table-wrap">${breakdownTable(d.ages.filter((a) => a.orders), 'Age', 10, { valueLabel: 'To invoice' })}</div></div>
-        <div class="card"><div class="card-head"><div><h3>By salesperson</h3></div></div><div class="table-wrap">${breakdownTable(d.bySalesperson, 'Salesperson', 10, { valueLabel: 'To invoice' })}</div></div>
-        <div class="card"><div class="card-head"><div><h3>By customer</h3><p>Top 10</p></div></div><div class="table-wrap">${breakdownTable(d.byCustomer, 'Customer', 10, { valueLabel: 'To invoice' })}</div></div>
+        <div class="card"><div class="card-head"><div><h3>By status</h3><p>Orders</p></div></div><div class="table-wrap">${statusRows.length ? `<table><tbody>${statusRows.map(([n, c]) => `<tr><td class="name">${n}</td><td class="num">${int(c)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">Nothing open.</div>'}</div></div>
+        <div class="card"><div class="card-head"><div><h3>Still to invoice by salesperson</h3></div></div><div class="table-wrap">${breakdownTable(d.bySalesperson, 'Salesperson', 10, { valueLabel: 'To invoice' })}</div></div>
+        <div class="card"><div class="card-head"><div><h3>Still to invoice by customer</h3><p>Top 10</p></div></div><div class="table-wrap">${breakdownTable(d.byCustomer, 'Customer', 10, { valueLabel: 'To invoice' })}</div></div>
       </div>
       <div class="card" style="margin-top:14px">
-        <div class="card-head"><div><h3>Orders to invoice</h3><p><span id="o-count"></span> · click an order to see its lines</p></div>
-          <div class="tools"><input type="search" id="o-q" class="search" placeholder="Search order, customer, salesperson" aria-label="Search orders"><a class="btn sm" id="o-csv" href="/api/export/to-invoice.csv?${filterQuery()}" download>CSV</a></div></div>
-        ${d.older.count ? `<div class="seg chips" id="o-chips" role="group" aria-label="Order date"><button class="btn sm on" data-f="current" aria-pressed="true">Since ${dmy(d.from)} <small>${int(d.total.orders)}</small></button><button class="btn sm" data-f="older" aria-pressed="false">Before ${dmy(d.from)} <small>${int(d.older.count)}</small></button></div>` : ''}
+        <div class="card-head"><div><h3>Sales orders</h3><p><span id="o-count"></span> · click an order to see its invoices and lines</p></div>
+          <div class="tools"><input type="search" id="o-q" class="search" placeholder="Search order, invoice, customer, salesperson" aria-label="Search orders"><a class="btn sm" id="o-csv" href="/api/export/to-invoice.csv?${filterQuery()}" download>CSV</a></div></div>
+        <div class="seg chips" id="o-chips" role="group" aria-label="Status">${chip('current', 'All', t.orders, true)}${chip('not', 'Not invoiced', st.not)}${chip('partial', 'Partly invoiced', st.partial)}${chip('draft', 'Draft invoice', st.draft)}${chip('unpaid', 'Invoiced, not due', st.unpaid)}${chip('overdue', 'Overdue', st.overdue)}${d.older.count ? chip('older', `Before ${dmy(d.from)}`, d.older.count) : ''}</div>
         <div class="table-wrap" id="t-orders"></div>
       </div>
     </section>`;
-  for (const r of d.orders) r.tags = [r.older ? 'older' : 'current'];
+  for (const r of d.orders) {
+    r.tags = r.older ? ['older'] : ['current', r.invoicing];
+    if (!r.older && r.invoices.some((v) => v.state === 'draft')) r.tags.push('draft');
+    if (!r.older && r.payment === 'overdue') r.tags.push('overdue');
+    if (!r.older && r.invoicing === 'full' && r.payment === 'unpaid') r.tags.push('unpaid');
+  }
   const chips = $('#o-chips');
-  if (chips) chips.addEventListener('click', (e) => { const b = e.target.closest('[data-f]'); if (b) $('#o-csv').href = `/api/export/to-invoice.csv?${filterQuery(b.dataset.f === 'older' ? { older: '1' } : {})}`; });
+  chips.addEventListener('click', (e) => { const b = e.target.closest('[data-f]'); if (b) $('#o-csv').href = `/api/export/to-invoice.csv?${filterQuery(b.dataset.f === 'older' ? { older: '1' } : {})}`; });
   listTable({
-    host: $('#t-orders'), count: $('#o-count'), input: $('#o-q'), rows: d.orders, chips, filter: 'current', noun: 'order', total: (r) => r.toInvoice, sortKey: 'age', dir: -1,
-    match: (r) => `${r.name} ${r.partner} ${r.user} ${r.team}`,
+    host: $('#t-orders'), count: $('#o-count'), input: $('#o-q'), rows: d.orders, chips, filter: 'current', noun: 'order', sortKey: 'overdueDays', dir: -1,
+    match: (r) => `${r.name} ${r.partner} ${r.user} ${r.team} ${r.invoices.map((v) => v.name).join(' ')}`,
     cols: [
       { k: 'name', label: 'Order', cls: 'mono', asc: 1, html: (r) => odooLink('sale.order', r.id, r.name), sort: (r) => r.name },
-      { k: 'date', label: d.salesDate === 'confirmed' ? 'Order date' : 'Created', html: (r) => dmy(r.date), sort: (r) => r.date },
-      { k: 'age', label: 'Age', html: (r) => ageChip(r.age), sort: (r) => r.age },
+      { k: 'date', label: created === 'created' ? 'Created' : 'Order date', html: (r) => dmy(r.date), sort: (r) => r.date },
       { k: 'partner', label: 'Customer', cls: 'name', asc: 1, html: (r) => esc(r.partner), sort: (r) => r.partner },
       { k: 'user', label: 'Salesperson', cls: 'hide-sm', asc: 1, html: (r) => esc(r.user), sort: (r) => r.user },
       { k: 'amount', label: 'Order total', cls: 'num hide-sm', html: (r) => moneyFull(r.amount), sort: (r) => r.amount },
-      ...(d.hasAmounts ? [{ k: 'invoiced', label: 'Invoiced', cls: 'num hide-sm', html: (r) => moneyFull(r.invoiced), sort: (r) => r.invoiced }] : []),
-      { k: 'toInvoice', label: 'To invoice', cls: 'num', html: (r) => `<b>${moneyFull(r.toInvoice)}</b>`, sort: (r) => r.toInvoice },
+      { k: 'toInvoice', label: 'To invoice', cls: 'num', html: (r) => (r.toInvoice ? `<b>${moneyFull(r.toInvoice)}</b>` : '<span class="muted">–</span>'), sort: (r) => r.toInvoice },
+      { k: 'invoicing', label: 'Invoicing', html: (r) => status(...INVOICING[r.invoicing]), sort: (r) => ['not', 'partial', 'draft', 'full'].indexOf(r.invoicing) },
+      { k: 'unpaid', label: 'Unpaid', cls: 'num hide-sm', html: (r) => (r.unpaid ? moneyFull(r.unpaid) : '<span class="muted">–</span>'), sort: (r) => r.unpaid },
+      { k: 'overdueDays', label: 'Payment', html: pay, sort: (r) => r.overdueDays * 10 + (r.payment === 'unpaid' ? 1 : 0) },
     ],
-    expand: (r) => (r.lines.length ? `<table class="lines"><thead><tr><th>Product</th><th class="num">Ordered</th><th class="num">Delivered</th><th class="num">Invoiced</th><th class="num">To invoice</th>${d.hasAmounts ? '<th class="num">Amount</th>' : ''}</tr></thead><tbody>
-      ${r.lines.map((l) => `<tr><td>${esc(l.product)}</td><td class="num">${qty(l.qty)}</td><td class="num">${qty(l.delivered)}</td><td class="num">${qty(l.invoiced)}</td><td class="num"><b>${qty(l.toInvoiceQty)}</b></td>${d.hasAmounts ? `<td class="num">${moneyFull(l.toInvoice)}</td>` : ''}</tr>`).join('')}</tbody></table>`
-      : '<span class="muted">No line details from Odoo.</span>'),
+    expand: (r) => `${r.invoices.length ? `<table class="lines"><thead><tr><th>Invoice</th><th>Date</th><th>Due</th><th class="num">Amount incl. VAT</th><th class="num">Unpaid</th><th>Status</th></tr></thead><tbody>
+        ${r.invoices.map((v) => `<tr><td class="mono">${v.state === 'draft' ? `${odooLink('account.move', v.id, 'Draft')}` : odooLink('account.move', v.id, v.name)}${v.type === 'refund' ? ' <small>credit note</small>' : ''}</td><td>${dmy(v.date)}</td><td>${dmy(v.due)}</td><td class="num">${moneyFull(v.total)}</td><td class="num">${v.residual ? moneyFull(v.residual) : '–'}</td><td>${invState(v)}</td></tr>`).join('')}</tbody></table>`
+        : '<p class="muted" style="margin:4px 0 8px">No invoice yet.</p>'}
+      ${r.lines.length ? `<table class="lines"><thead><tr><th>Still to invoice</th><th class="num">Ordered</th><th class="num">Delivered</th><th class="num">Invoiced</th><th class="num">To invoice</th>${d.hasAmounts ? '<th class="num">Amount</th>' : ''}</tr></thead><tbody>
+        ${r.lines.map((l) => `<tr><td>${esc(l.product)}</td><td class="num">${qty(l.qty)}</td><td class="num">${qty(l.delivered)}</td><td class="num">${qty(l.invoiced)}</td><td class="num"><b>${qty(l.toInvoiceQty)}</b></td>${d.hasAmounts ? `<td class="num">${moneyFull(l.toInvoice)}</td>` : ''}</tr>`).join('')}</tbody></table>` : ''}`,
   });
 }
 

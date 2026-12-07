@@ -17,7 +17,7 @@ const DB = {
   'crm.stage': demo.stages.map((s) => ({ id: s.id, name: s.name, sequence: s.sequence, is_won: s.isWon, fold: false })),
   'sale.order': demo.orders.map((o) => ({ id: o.id, name: o.name, partner_id: m2o(o.partnerId, o.partner), user_id: m2o(o.userId, o.user), team_id: m2o(o.teamId, 't'),
     company_id: m2o(o.companyId, 'c'), state: o.state === 'quote' ? 'draft' : o.state, date_order: dt(o.dateOrder), create_date: dt(o.created),
-    amount_untaxed: o.amount, margin: o.margin, opportunity_id: m2o(o.opportunityId, 'lead'), currency_id: AED, invoice_status: o.invoiceStatus, tag_ids: o.tags.length ? [1] : [] })),
+    amount_untaxed: o.amount, margin: o.margin, opportunity_id: m2o(o.opportunityId, 'lead'), invoice_ids: o.invoiceIds || [], currency_id: AED, invoice_status: o.invoiceStatus, tag_ids: o.tags.length ? [1] : [] })),
   'sale.order.line': demo.lines.map((l, i) => ({ id: i + 1, order_id: m2o(l.orderId, 'S'), product_id: m2o(l.productId, l.product), name: l.product,
     price_subtotal: l.subtotal, product_uom_qty: l.qty, currency_id: AED, display_type: false,
     qty_delivered: l.delivered, qty_invoiced: l.invoicedQty, qty_to_invoice: l.toInvoiceQty, untaxed_amount_to_invoice: l.toInvoice, untaxed_amount_invoiced: l.invoicedAmount })),
@@ -35,6 +35,11 @@ const DB = {
   'res.partner': Object.entries(demo.partners).map(([id, p]) => ({ id: Number(id), name: p.name, street: p.street, street2: false, city: p.city, state_id: false,
     zip: false, country_id: m2o(1, p.country), email: false, phone: false, vat: false })),
 };
+// the sales orders' other invoices (paid ones and drafts), which the receivables above don't hold
+for (const l of Object.values(demo.soInvoices)) for (const v of l) if (!DB['account.move'].some((m) => m.id === v.id)) {
+  DB['account.move'].push({ id: v.id, name: v.state === 'draft' ? false : v.name, move_type: 'out_invoice', state: v.state, payment_state: v.paid ? 'paid' : 'not_paid',
+    invoice_date: v.date || false, invoice_date_due: v.due || false, amount_total_signed: v.total, amount_residual_signed: v.residual });
+}
 // one USD order (1,000 USD) to test currency conversion
 const usd = { ...DB['sale.order'].find((o) => o.state === 'sale' && o.date_order.startsWith('2026-10')), id: 99999, name: 'S99999', amount_untaxed: 1000, margin: 200, currency_id: USD, tag_ids: [] };
 DB['sale.order'].push(usd);

@@ -37,7 +37,7 @@ async function fromOdoo() {
 
   // ---- sales ----
   const soFields = await odoo.pick('sale.order', ['name', 'partner_id', 'user_id', 'team_id', 'company_id', 'state', 'date_order', 'create_date',
-    'amount_untaxed', 'margin', 'currency_id', 'invoice_status', 'opportunity_id', 'tag_ids', 'validity_date', 'is_subscription', 'end_date', 'next_invoice_date']);
+    'amount_untaxed', 'margin', 'currency_id', 'invoice_status', 'invoice_ids', 'opportunity_id', 'tag_ids', 'validity_date', 'is_subscription', 'end_date', 'next_invoice_date']);
   const soRaw = await odoo.readAll('sale.order', ['|', ['date_order', '>=', from], ['create_date', '>=', from]], soFields, ctx);
   const tagIds = [...new Set(soRaw.flatMap((o) => o.tag_ids || []))];
   let tags = {};
@@ -58,7 +58,7 @@ async function fromOdoo() {
       userId: m2o(o.user_id).id, user: m2o(o.user_id).name || 'Unassigned', teamId: m2o(o.team_id).id, companyId: m2o(o.company_id).id,
       state: ['sale', 'done'].includes(o.state) ? 'sale' : o.state === 'cancel' ? 'cancel' : 'quote',
       dateOrder: day(o.date_order), created: day(o.create_date), amount: conv(o.amount_untaxed, o.currency_id), margin: conv(o.margin, o.currency_id),
-      invoiceStatus: o.invoice_status || null, tags: t, subscriptionEnd: day(o.end_date), opportunityId: m2o(o.opportunity_id).id,
+      invoiceStatus: o.invoice_status || null, tags: t, subscriptionEnd: day(o.end_date), opportunityId: m2o(o.opportunity_id).id, invoiceIds: o.invoice_ids || [],
       isAmc: t.some(isAmcText) || amcByLine.has(o.id) || isAmcText(o.name),
     };
   };
@@ -67,6 +67,22 @@ async function fromOdoo() {
   // ---- still to invoice: every confirmed order Odoo marks "to invoice", however old, with the untaxed amount left on each line ----
   orders.push(...(await odoo.readAll('sale.order', [['invoice_status', '=', 'to invoice'], ['state', 'in', ['sale', 'done']],
     ['date_order', '<', from], ['create_date', '<', from]], soFields, ctx)).map(toOrder));
+  // ---- each sales order's invoices (posted and draft; cancelled ones left out): invoiced or not, paid or overdue ----
+  const soInvoices = {};
+  try {
+    const ids = [...new Set(orders.filter((o) => o.state === 'sale').flatMap((o) => o.invoiceIds))];
+    const mvs = [];
+    for (let i = 0; i < ids.length; i += 500) {
+      mvs.push(...await odoo.call('account.move', 'read', [ids.slice(i, i + 500)], { fields: ['name', 'state', 'move_type', 'payment_state', 'invoice_date',
+        'invoice_date_due', 'amount_total_signed', 'amount_residual_signed'], context: ctx }));
+    }
+    const byId = Object.fromEntries(mvs.filter((m) => m.state !== 'cancel' && ['out_invoice', 'out_refund'].includes(m.move_type)).map((m) => [m.id, {
+      id: m.id, name: m.name && m.name !== '/' ? m.name : 'Draft', state: m.state, type: m.move_type === 'out_refund' ? 'refund' : 'invoice',
+      paid: ['paid', 'in_payment', 'reversed'].includes(m.payment_state), date: day(m.invoice_date), due: day(m.invoice_date_due) || day(m.invoice_date),
+      total: Number(m.amount_total_signed) || 0, residual: m.state === 'posted' ? Number(m.amount_residual_signed) || 0 : 0 }]));
+    for (const o of orders) { const l = o.invoiceIds.map((id) => byId[id]).filter(Boolean); if (l.length) soInvoices[o.id] = l; }
+  } catch (e) { if (!e.odoo) throw e; /* no Invoicing access: the screen still shows what is left to invoice */ }
+
   const invFields = await odoo.pick('sale.order.line', ['order_id', 'product_id', 'name', 'product_uom_qty', 'qty_delivered', 'qty_invoiced', 'qty_to_invoice',
     'price_subtotal', 'untaxed_amount_to_invoice', 'untaxed_amount_invoiced', 'currency_id', 'display_type']);
   const hasInvoiceAmounts = invFields.includes('untaxed_amount_to_invoice');
@@ -156,16 +172,20 @@ async function fromOdoo() {
       }
       // the customer's own reference (their PO) only: Odoo often copies the SO number into the invoice Reference, which customers don't need
       const soNames = new Set(orders.map((o) => o.name));
+      // ...and not the notes some invoices carry there about how the order was confirmed ("Email confirmation…", "Call confirmation…", "rfq-101", a name)
+      const NOTE = /confirm|confmn|\brfq\b|quotation|verbal|\bcall\b|e-?mail|^(mr|ms|mrs|dr)\b\.?/i;
       const customerRef = (m) => {
         const r = String(m.ref || '').trim();
-        if (!r || r === String(m.invoice_origin || '').trim()) return '';
+        if (!r || r === String(m.invoice_origin || '').trim() || NOTE.test(r)) return '';
         return r.split(/\s*,\s*/).every((x) => soNames.has(x) || /^S\d{3,}$/i.test(x)) ? '' : r;
       };
+      // the sales order(s) the invoice came from (Odoo's Source field), not other sources such as a reversed invoice's number
+      const soOf = (m) => String(m.invoice_origin || '').split(/\s*,\s*/).filter((x) => soNames.has(x) || /^S\d{3,}$/i.test(x)).join(', ');
       receivables = mv.filter((m) => Number(m.amount_residual_signed)).map((m) => {
         const cp = m2o(m.commercial_partner_id).id ? m2o(m.commercial_partner_id) : m2o(m.partner_id);
         const ps = [...new Set(prods.get(m.id) || [])];
         return { id: m.id, name: m.name, type: m.move_type === 'out_refund' ? 'refund' : 'invoice', partnerId: cp.id, partner: cp.name,
-          date: day(m.invoice_date), due: day(m.invoice_date_due) || day(m.invoice_date), ref: customerRef(m), origin: m.invoice_origin || '',
+          date: day(m.invoice_date), due: day(m.invoice_date_due) || day(m.invoice_date), ref: customerRef(m), so: soOf(m), origin: m.invoice_origin || '',
           product: ps.length ? ps[0] + (ps.length > 1 ? ` + ${ps.length - 1} more` : '') : '', products: ps,
           total: Number(m.amount_total_signed) || 0, residual: Number(m.amount_residual_signed) || 0,
           userId: m2o(m.invoice_user_id).id, user: m2o(m.invoice_user_id).name || 'Unassigned', teamId: m2o(m.team_id).id, companyId: m2o(m.company_id).id };
@@ -194,7 +214,7 @@ async function fromOdoo() {
     users: [...userIds].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name)),
     stages, orders, lines, leads, activities, licenses: licenseRows, hasMargin: soFields.includes('margin'),
     invoiceLines, hasInvoiceAmounts, hasOpportunityLink: soFields.includes('opportunity_id'),
-    receivables, partners, receivablesError,
+    receivables, partners, receivablesError, soInvoices,
   };
 }
 

@@ -84,11 +84,11 @@ function pageHtml(p, i) {
     <div class="cust">${ed('name', esc(c.name), 'div', 'name')}${ed('addr', esc(addr), 'div', 'addr')}</div>
     ${ed('greeting', esc(kept('greeting', s.greeting)), 'p', 'greet')}
     ${ed('letter', '', 'p', 'letter')}
-    <table class="inv"><thead><tr><th class="sel"></th><th>Invoice no</th><th>Date</th><th>Order no</th><th>Product</th><th class="r">Amount incl.<br>VAT (${esc(cur)})</th><th>Due date</th><th class="r">Overdue<br>days</th></tr></thead>
+    <table class="inv"><thead><tr><th class="sel"></th><th>Invoice no</th><th>Date</th><th>Sales order</th><th>Product</th><th class="r">Amount incl.<br>VAT (${esc(cur)})</th><th>Due date</th><th class="r">Overdue<br>days</th></tr></thead>
       <tbody>${lines.map((l) => `<tr data-id="${l.id}" class="${l.type === 'refund' ? 'credit' : ''}">
           <td class="sel"><input type="checkbox" checked aria-label="Include ${esc(l.name)}"></td>
           <td class="nw">${esc(l.name)}${l.type === 'refund' ? ' <small>(credit note)</small>' : ''}</td><td class="nw">${dmy(l.date)}</td>
-          <td data-ed="ref">${esc(l.ref)}</td><td class="prod" data-ed="product">${prodCell(l)}</td>
+          <td data-ed="ref">${esc(l.so)}${l.ref ? `<br><small class="po">${esc(l.ref)}</small>` : ''}</td><td class="prod" data-ed="product">${prodCell(l)}</td>
           <td class="r">${amt(l.amount)}</td><td class="nw">${dmy(l.due)}</td><td class="od">${l.overdue > 0 ? l.overdue : ''}</td></tr>`).join('')
         || '<tr><td class="sel"></td><td colspan="7">No outstanding invoices.</td></tr>'}
         <tr class="tot"><td class="sel"></td><td colspan="4">Total outstanding</td><td class="r" data-v="total"></td><td></td><td></td></tr>
