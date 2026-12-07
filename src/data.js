@@ -154,11 +154,18 @@ async function fromOdoo() {
         const ml = await odoo.readAll('account.move.line', [['move_id', 'in', mv.map((m) => m.id)], ['product_id', '!=', false]], ['move_id', 'product_id', 'name'], ctx);
         for (const l of ml) { const k = m2o(l.move_id).id; if (!prods.has(k)) prods.set(k, []); prods.get(k).push(m2o(l.product_id).name || l.name); }
       }
+      // the customer's own reference (their PO) only: Odoo often copies the SO number into the invoice Reference, which customers don't need
+      const soNames = new Set(orders.map((o) => o.name));
+      const customerRef = (m) => {
+        const r = String(m.ref || '').trim();
+        if (!r || r === String(m.invoice_origin || '').trim()) return '';
+        return r.split(/\s*,\s*/).every((x) => soNames.has(x) || /^S\d{3,}$/i.test(x)) ? '' : r;
+      };
       receivables = mv.filter((m) => Number(m.amount_residual_signed)).map((m) => {
         const cp = m2o(m.commercial_partner_id).id ? m2o(m.commercial_partner_id) : m2o(m.partner_id);
         const ps = [...new Set(prods.get(m.id) || [])];
         return { id: m.id, name: m.name, type: m.move_type === 'out_refund' ? 'refund' : 'invoice', partnerId: cp.id, partner: cp.name,
-          date: day(m.invoice_date), due: day(m.invoice_date_due) || day(m.invoice_date), ref: m.ref || m.invoice_origin || '', origin: m.invoice_origin || '',
+          date: day(m.invoice_date), due: day(m.invoice_date_due) || day(m.invoice_date), ref: customerRef(m), origin: m.invoice_origin || '',
           product: ps.length ? ps[0] + (ps.length > 1 ? ` + ${ps.length - 1} more` : '') : '', products: ps,
           total: Number(m.amount_total_signed) || 0, residual: Number(m.amount_residual_signed) || 0,
           userId: m2o(m.invoice_user_id).id, user: m2o(m.invoice_user_id).name || 'Unassigned', teamId: m2o(m.team_id).id, companyId: m2o(m.company_id).id };

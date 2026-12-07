@@ -331,7 +331,6 @@ function renderMain() {
         ${marginTile('Margin YTD', y.margin, y.marginPrev, y.revenue, ytdLabel, 'ytd', ytdH, y.noCost)}
         ${tile('Orders', int(k.orders.value), delta(k.orders.value, k.orders.prev), ` <span>in the period</span>`, '', per)}
         ${tile('Orders YTD', int(y.orders), delta(y.orders, y.ordersPrev), ` <span>${ytdLabel}</span>`, 'ytd', ytdH)}
-        ${tile('To invoice', money(k.toInvoice.value), `<span>${int(k.toInvoice.count)} orders since ${dmy(k.toInvoice.from)}</span>${k.toInvoice.olderCount ? ` ${status('warning', `${int(k.toInvoice.olderCount)} older to check`)}` : ''}`, '', '', viewHref('invoice'))}
       </div>
       <div class="grid g-wide" style="margin-top:14px">
         ${chartCard('c-rev', 'Sales by month', `Last 12 months to ${monthLabel(months[months.length - 1].month)}`)}
@@ -363,6 +362,7 @@ function renderMain() {
         ${tile('Days to close', k.cycle.value == null ? '–' : Math.round(k.cycle.value) + '<small>days</small>', delta(k.cycle.value, k.cycle.prev, { good: 'down' }), ' <span>avg, won deals</span>')}
         ${tile('New leads', int(k.newLeads.value), delta(k.newLeads.value, k.newLeads.prev))}
         ${tile('Overdue activities', int(k.overdue.value), k.overdue.value ? status('serious', 'Needs follow-up') : status('good', 'All on time'))}
+        ${tile('To invoice', money(k.toInvoice.value), `<span>${int(k.toInvoice.count)} orders since ${dmy(k.toInvoice.from)}</span>${k.toInvoice.olderCount ? ` ${status('warning', `${int(k.toInvoice.olderCount)} older to check`)}` : ''}`, '', '', viewHref('invoice'))}
       </div>
       <div class="grid g-wide" style="margin-top:14px">
         ${chartCard('c-target', 'Target vs won by month', 'Target = expected sales of opportunities with their Expected Closing date in the month')}

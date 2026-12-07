@@ -81,7 +81,8 @@ main.loading { opacity: .55; }
 .tiles { display: grid; grid-template-columns: 1.5fr repeat(5, 1fr); gap: 12px; }
 .tile.ytd { background: var(--surface-2); }
 .tile .v .up { color: var(--up); } .tile .v .down { color: var(--down); }
-.tiles.crm { grid-template-columns: 1.5fr repeat(5, 1fr); }
+.tiles.crm { grid-template-columns: 1.4fr repeat(6, 1fr); }
+.tiles.crm .tile.hero .v { font-size: 38px; }
 .tile { background: var(--surface); border: 1px solid var(--ring); border-radius: var(--radius); padding: 14px 16px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .tile .k { font-size: 12.5px; color: var(--ink-2); }
 .tile .v { font-size: 24px; font-weight: 650; letter-spacing: -.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
