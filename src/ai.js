@@ -8,7 +8,8 @@ const metrics = require('./metrics');
 
 const provider = () => process.env.AI_PROVIDER || (process.env.GEMINI_API_KEY ? 'gemini' : process.env.ANTHROPIC_API_KEY ? 'anthropic' : '');
 const CLAUDE_MODEL = process.env.AI_MODEL || 'claude-opus-5-5';
-const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-4-hydrogen';   // free tier; 'gemini-3.5-flash-lite' is a lighter free option
+// free-tier models, tried in order when one is busy (comma-separated to change, e.g. GEMINI_MODEL=gemini-3.5-flash-lite)
+const GEMINI_MODELS = (process.env.GEMINI_MODEL || 'gemini-4-hydrogen,gemini-3.5-flash-lite').split(',').map((m) => m.trim()).filter(Boolean);
 let client = null;
 const anthropic = () => (client ||= new (Anthropic.default || Anthropic)());
 const configured = () => process.env.AI_ENABLED !== '0';
@@ -206,20 +207,37 @@ async function askGemini(ts, messages) {
   });
   const byName = Object.fromEntries(ts.map((t) => [t.name, t]));
   const contents = messages.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
+  const call = (model) => fetch(`${process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com'}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+    method: 'POST',
+    headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ systemInstruction: { parts: [{ text: SYSTEM }] }, contents, tools: [{ functionDeclarations: decls }] }),
+    signal: AbortSignal.timeout(90000),
+  });
+  // Google's free models are sometimes overloaded (503) or out of quota (429): wait and retry, and on the first step move on to
+  // the next model in the list. Once a model has answered, the rest of the question stays on it (its replies carry signatures for it).
+  let model = null;
+  const request = async () => {
+    const candidates = model ? [model] : GEMINI_MODELS;
+    let last = null;
+    for (const m of candidates) {
+      for (let attempt = 0; attempt < (model ? 3 : 2); attempt++) {
+        if (attempt) await new Promise((r) => setTimeout(r, 1500 * attempt));
+        let res;
+        try { res = await call(m); } catch (e) { last = { status: 0, message: e.name === 'TimeoutError' ? 'timed out' : e.message }; continue; }
+        const j = await res.json().catch(() => ({}));
+        if (res.ok) { model = m; return j; }
+        last = { status: res.status, message: j.error?.message || String(res.status) };
+        if (res.status === 400 && /api key/i.test(last.message) || res.status === 401 || res.status === 403) throw new AIError('setup', `Gemini didn't accept the API key: ${last.message}`);
+        if (![429, 500, 503, 504].includes(res.status)) throw new AIError('service', `Google Gemini returned an error (${res.status}): ${last.message}`);
+        if (res.status === 429) break;   // out of quota: retrying the same model won't help, try the next one
+      }
+    }
+    if (last?.status === 429) throw new AIError('busy', 'The free Gemini limit is used up for now. Try again in a minute (daily limits reset at midnight US Pacific time).');
+    if (last?.status === 0) throw new AIError('service', `Couldn't reach Google Gemini (${last.message}).`);
+    throw new AIError('busy', 'Google\'s free AI models are busy right now. Please try again in a minute.');
+  };
   for (let step = 0; step < 10; step++) {
-    let res;
-    try {
-      res = await fetch(`${process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com'}/v1beta/models/${encodeURIComponent(GEMINI_MODEL)}:generateContent`, {
-        method: 'POST',
-        headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ systemInstruction: { parts: [{ text: SYSTEM }] }, contents, tools: [{ functionDeclarations: decls }] }),
-        signal: AbortSignal.timeout(90000),
-      });
-    } catch (e) { throw new AIError('service', `Couldn't reach Google Gemini (${e.name === 'TimeoutError' ? 'timed out' : e.message}).`); }
-    const j = await res.json().catch(() => ({}));
-    if (res.status === 429) throw new AIError('busy', 'The free Gemini limit is used up for now. Try again in a minute (daily limits reset at midnight US Pacific time).');
-    if (res.status === 400 && /api key/i.test(j.error?.message || '') || res.status === 401 || res.status === 403) throw new AIError('setup', `Gemini didn't accept the API key: ${j.error?.message || res.status}`);
-    if (!res.ok) throw new AIError('service', `Google Gemini returned an error (${res.status}): ${j.error?.message || 'unknown'}`);
+    const j = await request();
     const content = j.candidates?.[0]?.content;
     if (!content) return j.promptFeedback?.blockReason || j.candidates?.[0]?.finishReason === 'SAFETY' ? "Sorry, I can't help with that question." : '';
     const calls = (content.parts || []).filter((p) => p.functionCall);
