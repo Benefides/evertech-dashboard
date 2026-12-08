@@ -176,6 +176,7 @@ function renderShell() {
     <span class="title">Sales & CRM</span>
     <span class="grow"></span>
     <span class="src ${META.source === 'demo' ? 'demo' : ''}" id="src"></span>
+    <button class="btn ask-btn tv-hide" id="ask" title="Ask a question about the data" aria-haspopup="dialog">✦ Ask AI</button>
     <button class="btn tv-hide" id="refresh" title="Fetch fresh data from Odoo">↻ Refresh</button>
     <button class="btn icon tv-hide" id="theme" title="Light / dark" aria-label="Toggle light or dark theme"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.75a6.25 6.25 0 0 1 0 12.5Z" fill="currentColor"/></svg></button>
     ${META.email ? `<span class="who tv-hide" title="Signed in as ${esc(META.email)}">${esc(META.email)}</span>` : ''}
@@ -209,6 +210,7 @@ function renderShell() {
     b.disabled = false; b.textContent = '↻ Refresh';
   };
   $('#theme').onclick = toggleTheme;
+  $('#ask').onclick = openAsk;
   const lo = $('#logout'); if (lo) lo.onclick = async () => { await api('/logout', { method: 'POST' }).catch(() => {}); renderLogin(); };
 }
 
@@ -849,6 +851,82 @@ function renderReceivables() {
 }
 
 const VIEWS = { revenue: ['/orders', renderDetail], invoice: ['/to-invoice', renderInvoice], target: ['/target', renderTarget], invoices: ['/receivables', renderReceivables] };
+
+// ---------- Ask AI: a chat panel; the server answers with Claude, which looks the numbers up in the dashboard data ----------
+const CHAT = [];   // { role: 'user' | 'assistant', text, used?, error? } for this page visit
+const SUGGEST = ['What are our sales this month vs last month?', 'Top 5 customers this year by sales', 'Which customers have invoices overdue more than 60 days?',
+  'What is still to invoice, by salesperson?', 'Which licences expire in the next 30 days?', 'How is each salesperson doing against target this month?'];
+const TOOL_LABEL = { sales_summary: 'sales summary', sales_breakdown: 'sales breakdown', list_sales_orders: 'sales orders', invoicing_status: 'invoicing status',
+  receivables: 'receivables', crm_opportunities: 'CRM opportunities', renewals: 'renewals', lookup_names: 'names' };
+
+// small, safe markdown: escape everything first, then tables, lists, bold and paragraphs
+function md(src) {
+  const inline = (t) => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>');
+  const out = [], lines = String(src).split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (/^\s*\|/.test(l)) {
+      const rows = []; while (i < lines.length && /^\s*\|/.test(lines[i])) rows.push(lines[i++]); i--;
+      const cells = (r) => r.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
+      const body = rows.filter((r) => !/^\s*\|?[\s:-]+\|[\s|:-]*$/.test(r));
+      const num = (c) => /^[-–]?\s*(AED\s*)?[\d,.]+%?$/.test(c);
+      out.push(`<div class="table-wrap"><table>${body.map((r, k) => `<tr>${cells(r).map((c) => (k === 0 ? `<th>${inline(c)}</th>` : `<td class="${num(c) ? 'num' : ''}">${inline(c)}</td>`)).join('')}</tr>`).join('')}</table></div>`);
+    } else if (/^\s*([-*•]|\d+\.)\s+/.test(l)) {
+      const ordered = /^\s*\d+\./.test(l), items = [];
+      while (i < lines.length && /^\s*([-*•]|\d+\.)\s+/.test(lines[i])) items.push(lines[i++].replace(/^\s*([-*•]|\d+\.)\s+/, '')); i--;
+      out.push(`<${ordered ? 'ol' : 'ul'}>${items.map((x) => `<li>${inline(x)}</li>`).join('')}</${ordered ? 'ol' : 'ul'}>`);
+    } else if (/^#{1,4}\s/.test(l)) out.push(`<p><b>${inline(l.replace(/^#+\s/, ''))}</b></p>`);
+    else if (l.trim()) out.push(`<p>${inline(l)}</p>`);
+  }
+  return out.join('');
+}
+
+function openAsk() {
+  let el = $('#askp');
+  if (!el) {
+    document.body.insertAdjacentHTML('beforeend', `<div class="askp" id="askp" role="dialog" aria-label="Ask AI" aria-modal="false">
+      <div class="askp-head"><b>✦ Ask AI</b><span class="muted">about your sales, CRM and invoices</span><span class="grow"></span>
+        <button class="btn sm" id="askp-clear" title="Start a new conversation">New</button><button class="btn sm" id="askp-close" aria-label="Close">✕</button></div>
+      <div class="askp-log" id="askp-log" aria-live="polite"></div>
+      <form class="askp-form" id="askp-form"><textarea id="askp-q" rows="2" placeholder="Ask about sales, customers, invoices, targets…" aria-label="Your question"></textarea>
+        <button class="btn primary" id="askp-go">Ask</button></form>
+      <div class="askp-note">Answers are written by AI from the dashboard's data. Check important figures on the dashboard.</div></div>`);
+    el = $('#askp');
+    $('#askp-close').onclick = () => el.classList.remove('open');
+    $('#askp-clear').onclick = () => { CHAT.length = 0; drawAsk(); $('#askp-q').focus(); };
+    $('#askp-form').onsubmit = (e) => { e.preventDefault(); sendAsk($('#askp-q').value); };
+    $('#askp-q').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendAsk(e.target.value); } };
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') el.classList.remove('open'); });
+  }
+  drawAsk();
+  el.classList.add('open');
+  setTimeout(() => $('#askp-q').focus(), 50);
+}
+
+let asking = false;
+function drawAsk() {
+  const log = $('#askp-log');
+  log.innerHTML = CHAT.length ? CHAT.map((m) => (m.role === 'user' ? `<div class="msg me">${esc(m.text)}</div>`
+    : `<div class="msg ai ${m.error ? 'err' : ''}">${m.error ? esc(m.text) : md(m.text)}${m.used?.length ? `<div class="used">Looked at: ${m.used.map((u) => TOOL_LABEL[u] || u).join(', ')}</div>` : ''}</div>`)).join('')
+    + (asking ? '<div class="msg ai thinking"><span class="dots"><i></i><i></i><i></i></span> Looking at the data…</div>' : '')
+    : `<div class="askp-empty"><p>Ask anything about the dashboard's data. For example:</p>${SUGGEST.map((q) => `<button class="chip" type="button">${esc(q)}</button>`).join('')}</div>`;
+  log.querySelectorAll('.chip').forEach((b) => { b.onclick = () => sendAsk(b.textContent); });
+  log.scrollTop = log.scrollHeight;
+  const go = $('#askp-go'); if (go) { go.disabled = asking; go.textContent = asking ? '…' : 'Ask'; }
+}
+
+async function sendAsk(text) {
+  const q = String(text || '').trim();
+  if (!q || asking) return;
+  const history = CHAT.filter((m) => !m.error).map((m) => ({ role: m.role, text: m.text }));
+  CHAT.push({ role: 'user', text: q }); $('#askp-q').value = '';
+  asking = true; drawAsk();
+  try {
+    const r = await post('/ask', { question: q, history });
+    CHAT.push({ role: 'assistant', text: r.answer, used: r.used });
+  } catch (e) { CHAT.push({ role: 'assistant', text: e.message, error: true }); }
+  asking = false; drawAsk();
+}
 
 // ---------- boot ----------
 async function boot() {

@@ -40,6 +40,15 @@ npm start
 
 **Other hosts:** any small Node 22 host works: a VPS, Azure App Service or Railway. Serve it over HTTPS and set `COOKIE_SECURE=1` (and `TRUST_PROXY=1` behind the host's proxy). No database is needed.
 
+## Ask AI
+
+The **✦ Ask AI** button opens a chat where staff ask questions in plain words ("top 5 customers this year", "which invoices are overdue more than 60 days?", "how is Sara doing against target?"). The AI answers by calling read-only lookup tools over the same data and calculations the dashboard uses (`src/ai.js`): sales summary, sales by customer/salesperson/team/month, sales orders, invoicing status, receivables, CRM opportunities and target, AMC/licence renewals. It can't change anything in Odoo.
+
+- **Google Gemini (free tier):** create a key at aistudio.google.com → Get API key and set `GEMINI_API_KEY`. Default model `gemini-4-hydrogen` (`GEMINI_MODEL` to change, e.g. `gemini-3.5-flash-lite`). On the free tier Google may use the questions and the data in answers to improve its products and applies daily limits; turning on billing for the key stops both.
+- **Anthropic Claude (paid):** set `ANTHROPIC_API_KEY` instead (model `claude-opus-5-5`). If both keys are set, `AI_PROVIDER` picks one.
+- Without a key the panel says Ask AI isn't set up. Only signed-in users can ask (not the TV link); up to 40 questions per person per hour.
+- The figures the lookup tools return (customer names, amounts) are sent to the chosen AI provider to write the answer.
+
 ## Sign-in
 
 - **Personal email codes (recommended):** set `DASHBOARD_USERS` to the people who may sign in (`ebin@evertechme.com, sara@evertechme.com`, or `@evertechme.com` for everyone at that domain). Each person enters their email, gets a 6-digit code from your Microsoft 365 mailbox, and stays signed in for 14 days. Removing someone from the list signs them out.

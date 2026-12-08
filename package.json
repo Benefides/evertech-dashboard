@@ -8,6 +8,7 @@
     "demo": "DEMO=1 node src/server.js"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.18.0",
     "cookie-parser": "^1.4.7",
     "express": "^5.3.0",
     "nodemailer": "^6.10.1"

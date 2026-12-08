@@ -6,6 +6,7 @@ const data = require('./data');
 const metrics = require('./metrics');
 const odoo = require('./odoo');
 const mail = require('./mail');
+const ai = require('./ai');
 
 const app = express();
 app.disable('x-powered-by');
@@ -192,6 +193,28 @@ app.get('/api/statement', wrap(async (req, res) => {
   if (!ids.length) return res.status(400).json({ error: 'Which customer? Add ?partner=<id>.' });
   res.json({ currency: ds.currency, odooUrl: ds.source === 'odoo' ? ds.odooUrl : null, ...metrics.statement(ds, ids, filters(req.query)) });
 }));
+
+// Ask AI: a question in plain words → Claude looks up the answer with read-only tools over the same data (see ai.js)
+app.post('/api/ask', async (req, res) => {
+  if (req.kind === 'tv') return res.status(403).json({ error: 'Read-only screen' });
+  if (!ai.configured()) return res.status(503).json({ error: 'Ask AI is switched off on this server.' });
+  const question = String(req.body?.question || '').trim().slice(0, 2000);
+  if (!question) return res.status(400).json({ error: 'Type a question.' });
+  if (limited('ask:' + (req.email || req.ip), 40, 60)) return res.status(429).json({ error: 'Too many questions this hour. Try again later.' });
+  const history = Array.isArray(req.body?.history) ? req.body.history.filter((h) => h && typeof h.text === 'string') : [];
+  try {
+    const ds = await data.load();
+    res.json(await ai.ask(ds, question, history, localToday()));
+  } catch (e) {
+    const A = ai.Anthropic;
+    console.error('[ask]', e.message);
+    if (e instanceof ai.AIError) return res.status(e.kind === 'setup' ? 503 : e.kind === 'busy' ? 429 : 502).json({ error: e.message });
+    if (e instanceof A.AuthenticationError || /credentials|api key|apiKey|authToken/i.test(e.message)) return res.status(503).json({ error: 'Ask AI is not set up yet: add GEMINI_API_KEY (free) or ANTHROPIC_API_KEY to the server settings.' });
+    if (e instanceof A.RateLimitError) return res.status(429).json({ error: 'The AI service is busy. Try again in a minute.' });
+    if (e instanceof A.APIError) return res.status(502).json({ error: `The AI service returned an error (${e.status || 'network'}). Try again.` });
+    res.status(500).json({ error: e.odoo ? `Odoo said: ${e.message}` : 'Something went wrong answering that.' });
+  }
+});
 
 app.post('/api/refresh', wrap(async (req, res) => {
   if (req.kind === 'tv') return res.status(403).json({ error: 'Read-only screen' });

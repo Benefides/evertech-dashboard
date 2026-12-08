@@ -21,7 +21,19 @@ services:
         sync: false
       - key: ODOO_API_KEY
         sync: false
-      - key: DASHBOARD_PASSWORD
+      - key: DASHBOARD_USERS   # who may sign in with an emailed code, e.g. ebin@evertechme.com, sara@evertechme.com or @evertechme.com
+        sync: false
+      - key: MS_TENANT_ID      # Microsoft 365 (Graph) for sending the codes; or set SMTP_USER / SMTP_PASS instead
+        sync: false
+      - key: MS_CLIENT_ID
+        sync: false
+      - key: MS_CLIENT_SECRET
+        sync: false
+      - key: MAIL_FROM
+        sync: false
+      - key: GEMINI_API_KEY    # Ask AI (free Google Gemini key), or ANTHROPIC_API_KEY for Claude
+        sync: false
+      - key: DASHBOARD_PASSWORD # only used if DASHBOARD_USERS is empty
         sync: false
       - key: SESSION_SECRET
         generateValue: true
