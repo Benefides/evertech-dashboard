@@ -176,7 +176,7 @@ function renderShell() {
     <span class="title">Sales & CRM</span>
     <span class="grow"></span>
     <span class="src ${META.source === 'demo' ? 'demo' : ''}" id="src"></span>
-    <button class="btn ask-btn tv-hide" id="ask" title="Ask a question about the data" aria-haspopup="dialog">✦ Ask AI</button>
+    <button class="btn ask-btn tv-hide" id="ask" title="Ask a question about the data" >✦ Ask AI</button>
     <button class="btn tv-hide" id="refresh" title="Fetch fresh data from Odoo">↻ Refresh</button>
     <button class="btn icon tv-hide" id="theme" title="Light / dark" aria-label="Toggle light or dark theme"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.75a6.25 6.25 0 0 1 0 12.5Z" fill="currentColor"/></svg></button>
     ${META.email ? `<span class="who tv-hide" title="Signed in as ${esc(META.email)}">${esc(META.email)}</span>` : ''}
@@ -210,7 +210,7 @@ function renderShell() {
     b.disabled = false; b.textContent = '↻ Refresh';
   };
   $('#theme').onclick = toggleTheme;
-  $('#ask').onclick = openAsk;
+  $('#ask').onclick = () => { location.hash = viewHref('ai'); };
   const lo = $('#logout'); if (lo) lo.onclick = async () => { await api('/logout', { method: 'POST' }).catch(() => {}); renderLogin(); };
 }
 
@@ -227,8 +227,10 @@ async function load() {
   const main = $('#main');
   main.classList.add('loading');                      // keep the old frame while refetching
   try {
+    document.body.classList.toggle('aiview', s.view === 'ai');
     const v = VIEWS[s.view];
-    if (v) { q.set('range', s.range); DETAIL = await api(v[0] + '?' + q); v[1](); }
+    if (s.view === 'ai') renderAsk();
+    else if (v) { q.set('range', s.range); DETAIL = await api(v[0] + '?' + q); v[1](); }
     else { DATA = await api('/dashboard?' + q); renderMain(); }
   } catch (e) { if (e.message !== 'signin') showError(e.message); }
   main.classList.remove('loading');
@@ -852,10 +854,16 @@ function renderReceivables() {
 
 const VIEWS = { revenue: ['/orders', renderDetail], invoice: ['/to-invoice', renderInvoice], target: ['/target', renderTarget], invoices: ['/receivables', renderReceivables] };
 
-// ---------- Ask AI: a chat panel; the server answers with Claude, which looks the numbers up in the dashboard data ----------
-const CHAT = [];   // { role: 'user' | 'assistant', text, used?, error? } for this page visit
-const SUGGEST = ['What are our sales this month vs last month?', 'Top 5 customers this year by sales', 'Which customers have invoices overdue more than 60 days?',
-  'What is still to invoice, by salesperson?', 'Which licences expire in the next 30 days?', 'How is each salesperson doing against target this month?'];
+// ---------- Ask AI page (#view=ai): the server answers with AI, which looks the numbers up in the dashboard data ----------
+// the conversation is kept for this browser tab (so going back to the dashboard and returning keeps it)
+const CHAT = (() => { try { return JSON.parse(sessionStorage.getItem('askChat')) || []; } catch { return []; } })();
+const saveChat = () => { try { sessionStorage.setItem('askChat', JSON.stringify(CHAT.slice(-40))); } catch { /* private mode */ } };
+const SUGGEST = [
+  ['Sales', ['What are our sales this month vs last month?', 'Top 5 customers this year by sales', 'Sales by salesperson last month']],
+  ['Invoices & payments', ['Which customers have invoices overdue more than 60 days?', 'What is still to invoice, by salesperson?', 'Which orders have a draft invoice not posted yet?']],
+  ['CRM & target', ['How is each salesperson doing against target this month?', 'Which opportunities are past their expected closing date?']],
+  ['Renewals', ['Which licences expire in the next 30 days?', 'Which AMC contracts expired without a renewal?']],
+];
 const TOOL_LABEL = { sales_summary: 'sales summary', sales_breakdown: 'sales breakdown', list_sales_orders: 'sales orders', invoicing_status: 'invoicing status',
   receivables: 'receivables', crm_opportunities: 'CRM opportunities', renewals: 'renewals', lookup_names: 'names' };
 
@@ -881,51 +889,58 @@ function md(src) {
   return out.join('');
 }
 
-function openAsk() {
-  let el = $('#askp');
-  if (!el) {
-    document.body.insertAdjacentHTML('beforeend', `<div class="askp" id="askp" role="dialog" aria-label="Ask AI" aria-modal="false">
-      <div class="askp-head"><b>✦ Ask AI</b><span class="muted">about your sales, CRM and invoices</span><span class="grow"></span>
-        <button class="btn sm" id="askp-clear" title="Start a new conversation">New</button><button class="btn sm" id="askp-close" aria-label="Close">✕</button></div>
-      <div class="askp-log" id="askp-log" aria-live="polite"></div>
-      <form class="askp-form" id="askp-form"><textarea id="askp-q" rows="2" placeholder="Ask about sales, customers, invoices, targets…" aria-label="Your question"></textarea>
-        <button class="btn primary" id="askp-go">Ask</button></form>
-      <div class="askp-note">Answers are written by AI from the dashboard's data. Check important figures on the dashboard.</div></div>`);
-    el = $('#askp');
-    $('#askp-close').onclick = () => el.classList.remove('open');
-    $('#askp-clear').onclick = () => { CHAT.length = 0; drawAsk(); $('#askp-q').focus(); };
-    $('#askp-form').onsubmit = (e) => { e.preventDefault(); sendAsk($('#askp-q').value); };
-    $('#askp-q').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendAsk(e.target.value); } };
-    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') el.classList.remove('open'); });
-  }
+let asking = false;
+function renderAsk() {
+  charts.length = 0; lastView = 'ai';
+  if (META.fetchedAt) setSrc(META.fetchedAt);
+  $('#main').innerHTML = `<div class="ai-page">
+    ${backBar('<button class="btn sm" id="ai-new" title="Start a new conversation">＋ New conversation</button>')}
+    <header class="ai-hero"><span class="ai-badge" aria-hidden="true">✦</span><div><h1>Ask AI</h1>
+      <p>Ask about sales, customers, invoices, targets and renewals in plain words. Answers come from your live dashboard data.</p></div></header>
+    <div class="ai-log" id="ai-log" aria-live="polite"></div>
+    <form class="ai-compose" id="ai-form">
+      <textarea id="ai-q" rows="1" placeholder="Ask a question… e.g. Which invoices are overdue for Al Futtaim?" aria-label="Your question"></textarea>
+      <button class="ai-send" id="ai-go" aria-label="Ask"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4M4.5 9.5 10 4l5.5 5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    </form>
+    <p class="ai-note">Enter to ask · Shift+Enter for a new line · Answers are written by AI from the dashboard's data; check important figures on the dashboard.</p>
+  </div>`;
+  const q = $('#ai-q');
+  const grow = () => { q.style.height = 'auto'; q.style.height = Math.min(q.scrollHeight, 180) + 'px'; };
+  q.oninput = grow;
+  q.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendAsk(q.value); } };
+  $('#ai-form').onsubmit = (e) => { e.preventDefault(); sendAsk(q.value); };
+  $('#ai-new').onclick = () => { CHAT.length = 0; saveChat(); drawAsk(); q.focus(); };
   drawAsk();
-  el.classList.add('open');
-  setTimeout(() => $('#askp-q').focus(), 50);
+  q.focus();
 }
 
-let asking = false;
 function drawAsk() {
-  const log = $('#askp-log');
-  log.innerHTML = CHAT.length ? CHAT.map((m) => (m.role === 'user' ? `<div class="msg me">${esc(m.text)}</div>`
-    : `<div class="msg ai ${m.error ? 'err' : ''}">${m.error ? esc(m.text) : md(m.text)}${m.used?.length ? `<div class="used">Looked at: ${m.used.map((u) => TOOL_LABEL[u] || u).join(', ')}</div>` : ''}</div>`)).join('')
-    + (asking ? '<div class="msg ai thinking"><span class="dots"><i></i><i></i><i></i></span> Looking at the data…</div>' : '')
-    : `<div class="askp-empty"><p>Ask anything about the dashboard's data. For example:</p>${SUGGEST.map((q) => `<button class="chip" type="button">${esc(q)}</button>`).join('')}</div>`;
-  log.querySelectorAll('.chip').forEach((b) => { b.onclick = () => sendAsk(b.textContent); });
-  log.scrollTop = log.scrollHeight;
-  const go = $('#askp-go'); if (go) { go.disabled = asking; go.textContent = asking ? '…' : 'Ask'; }
+  const log = $('#ai-log'); if (!log) return;
+  document.querySelector('.ai-page')?.classList.toggle('started', CHAT.length > 0 || asking);
+  log.innerHTML = CHAT.length || asking ? CHAT.map((m, i) => (m.role === 'user' ? `<div class="ai-msg me"><div class="bubble">${esc(m.text)}</div></div>`
+    : `<div class="ai-msg bot ${m.error ? 'err' : ''}"><span class="ai-avatar" aria-hidden="true">✦</span><div class="card-a">${m.error ? `<p>${esc(m.text)}</p>` : md(m.text)}
+        ${m.error ? '' : `<div class="ai-foot">${m.used?.length ? `<span>Looked at: ${m.used.map((u) => TOOL_LABEL[u] || u).join(', ')}</span>` : '<span></span>'}<button class="btn sm ai-copy" data-i="${i}" type="button">Copy</button></div>`}</div></div>`)).join('')
+    + (asking ? '<div class="ai-msg bot"><span class="ai-avatar" aria-hidden="true">✦</span><div class="card-a thinking"><span class="dots"><i></i><i></i><i></i></span> Looking at the data…</div></div>' : '')
+    : `<div class="ai-suggest">${SUGGEST.map(([title, qs]) => `<div class="ai-group"><h3>${esc(title)}</h3>${qs.map((x) => `<button class="ai-chip" type="button">${esc(x)}</button>`).join('')}</div>`).join('')}</div>`;
+  log.querySelectorAll('.ai-chip').forEach((b) => { b.onclick = () => sendAsk(b.textContent); });
+  log.querySelectorAll('.ai-copy').forEach((b) => { b.onclick = async () => { try { await navigator.clipboard.writeText(CHAT[b.dataset.i].text); b.textContent = 'Copied'; setTimeout(() => (b.textContent = 'Copy'), 1500); } catch { /* not allowed */ } }; });
+  const go = $('#ai-go'); if (go) go.disabled = asking;
+  const last = log.lastElementChild; if (last && (CHAT.length || asking)) last.scrollIntoView({ block: 'nearest' });
 }
 
 async function sendAsk(text) {
   const q = String(text || '').trim();
   if (!q || asking) return;
   const history = CHAT.filter((m) => !m.error).map((m) => ({ role: m.role, text: m.text }));
-  CHAT.push({ role: 'user', text: q }); $('#askp-q').value = '';
+  CHAT.push({ role: 'user', text: q }); saveChat();
+  const box = $('#ai-q'); if (box) { box.value = ''; box.style.height = 'auto'; }
   asking = true; drawAsk();
   try {
     const r = await post('/ask', { question: q, history });
     CHAT.push({ role: 'assistant', text: r.answer, used: r.used });
   } catch (e) { CHAT.push({ role: 'assistant', text: e.message, error: true }); }
-  asking = false; drawAsk();
+  asking = false; saveChat(); drawAsk();
+  $('#ai-q')?.focus();
 }
 
 // ---------- boot ----------
